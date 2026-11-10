@@ -390,6 +390,11 @@ public class CentrifugeSubscription: @unchecked Sendable {
         let event = CentrifugePublicationEvent(data: data, offset: pub.offset, tags: pub.tags, info: info)
         if pub.offset > 0 {
             self.setOffset(offset: pub.offset)
+            // The first publication of a stream carries its epoch: the subscribe
+            // result may not have had one to give yet (no stream existed before).
+            if !pub.epoch.isEmpty {
+                self.epoch = pub.epoch
+            }
         }
         self.delegate?.onPublication(self, event)
     }
