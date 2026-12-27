@@ -2,6 +2,8 @@
 
 Websocket client for [Centrifugo](https://github.com/centrifugal/centrifugo) server and [Centrifuge](https://github.com/centrifugal/centrifuge) library. 
 
+> **New versions are available only through Swift Package Manager.** CocoaPods Trunk [became read-only](https://blog.cocoapods.org/CocoaPods-Specs-Repo/) on December 2, 2026, so 0.11.0 is the last version published there. If you use CocoaPods, please [move to Swift Package Manager](#swift-package-manager), or see the [temporary workaround](#cocoapods).
+
 There is no v1 release of this library yet – API still evolves. At the moment patch version updates only contain backwards compatible changes, minor version updates can have backwards incompatible API changes.
 
 Check out [client SDK API specification](https://centrifugal.dev/docs/transports/client_api) to learn how this SDK behaves. It's recommended to read that before starting to work with this SDK as the spec covers common SDK behavior - describes client and subscription state transitions, main options and methods. Also check out examples folder.
@@ -12,7 +14,7 @@ The features implemented by this SDK can be found in [SDK feature matrix](https:
 
 ## Installation
 
-### Swift Package Manager (recommended)
+### Swift Package Manager
 
 In Xcode, use `File` -> `Add Package Dependencies...` and enter:
 
@@ -30,12 +32,10 @@ If you get a warning complaining about missing pc file, you may need to install 
 
 ### CocoaPods
 
-CocoaPods support is still maintained, but SPM is the primary and recommended way to install this library going forward.
-
-To integrate SwiftCentrifuge into your Xcode project using CocoaPods, specify it in your `Podfile`:
+CocoaPods Trunk accepts no new versions, `pod 'SwiftCentrifuge'` installs 0.11.0 at most. Until you move to Swift Package Manager, you can install a newer version from its git tag:
 
 ```ruby
-pod 'SwiftCentrifuge'
+pod 'SwiftCentrifuge', :git => 'https://github.com/centrifugal/centrifuge-swift.git', :tag => '0.11.1'
 ```
 
 ### Manual
@@ -106,17 +106,8 @@ SwiftCentrifuge is available under the MIT license. See LICENSE for details.
 
 ## Release (for maintainers)
 
-Swift Package Manager needs no publish step - pushing a version tag is enough for SPM consumers to pick it up. Releases are also automated via the [`release`](.github/workflows/release.yml) GitHub Actions workflow, which publishes the podspec to CocoaPods trunk for CocoaPods consumers. No local Xcode or CocoaPods setup is required.
+Swift Package Manager needs no publish step, pushing a version tag is enough.
 
-1. Bump `s.version` in `SwiftCentrifuge.podspec`.
-2. Push to `master` and create a matching version tag (e.g. `0.9.0`).
-
-Pushing the tag triggers the workflow automatically. The workflow verifies that the podspec version matches the tag before pushing, so make sure the version is bumped before tagging.
-
-To (re)publish an already-existing tag manually:
-
-```
-gh workflow run release.yml -f tag=0.9.0
-```
-
-The workflow authenticates to CocoaPods trunk using the `COCOAPODS_TRUNK_TOKEN` repository secret.
+1. Update `CHANGELOG.md` and bump `s.version` in `SwiftCentrifuge.podspec` (used when the pod is installed from a git tag).
+2. Push to `master`, wait for CI and create a matching version tag (e.g. `0.11.1`).
+3. Create a GitHub release with notes for the tag.
