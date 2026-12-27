@@ -66,7 +66,7 @@ public struct CentrifugeClientConfig {
         timeout: Double = 5.0,
         headers: [String : String] = .init(),
         tlsSkipVerify: Bool = false,
-        minReconnectDelay: Double = 0.5,
+        minReconnectDelay: Double = 0.1,
         maxReconnectDelay: Double = 20.0,
         maxServerPingDelay: Double = 10.0,
         name: String = "swift",
