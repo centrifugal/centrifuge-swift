@@ -1,3 +1,8 @@
+0.11.1
+=====
+
+* The default `minReconnectDelay` is now 0.1 seconds (was 0.5), so the first reconnect attempt happens after 0.1-0.2 s
+
 0.11.0
 =====
 
