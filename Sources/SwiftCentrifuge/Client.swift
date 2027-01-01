@@ -867,6 +867,10 @@ fileprivate extension CentrifugeClient {
             guard let strongSelf = self, strongSelf.transportId == id else { return }
             strongSelf.onData(data: data)
         }
+        ws.onText = { [weak self] in
+            guard let strongSelf = self, strongSelf.transportId == id else { return }
+            strongSelf.handleBadData(error: ProtobufDecodeError.unexpectedTextFrame)
+        }
         self.conn = ws
 
         let openTimeoutTask = DispatchWorkItem { [weak self] in
@@ -1273,7 +1277,7 @@ fileprivate extension CentrifugeClient {
     // network in the way, which goes away: reconnect. Skipping it could lose a
     // message without anyone knowing.
     private func handleBadData(error: Error) {
-        self.log.error("error deserializeCommands: \(error)")
+        self.log.error("data from the server can't be decoded: \(error)")
         self.closeTransport()
         self.delegate?.onError(self, CentrifugeErrorEvent(error: CentrifugeError.transportError(error: error)))
         self.processDisconnect(code: connectingCodeTransportClosed, reason: "bad data", reconnect: true, badData: true)

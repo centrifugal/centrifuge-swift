@@ -58,7 +58,8 @@ func readVarint(from data: Data) throws -> (value: Int, length: Int) {
     throw ProtobufDecodeError.failedToReadVarintLengthPrefix
 }
 
-private enum ProtobufDecodeError: Error {
+enum ProtobufDecodeError: Error {
+    case unexpectedTextFrame
     case failedToReadVarintLengthPrefix
     case notEnoughDataForMessage
     case failedToParseMessage(Error)

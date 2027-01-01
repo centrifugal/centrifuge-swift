@@ -13,6 +13,7 @@ final class StarscreamWebSocket: WebSocketInterface {
     var onConnect: (() -> Void)?
     var onDisconnect: ((CentrifugeDisconnectOptions, Error?) -> Void)?
     var onData: ((Data) -> Void)?
+    var onText: (() -> Void)?
 
     private let socket: WebSocket
     private let queue: DispatchQueue
@@ -39,6 +40,7 @@ final class StarscreamWebSocket: WebSocketInterface {
         onConnect = nil
         onDisconnect = nil
         onData = nil
+        onText = nil
         socket.close()
     }
 
@@ -68,6 +70,10 @@ final class StarscreamWebSocket: WebSocketInterface {
 
         socket.onData = { [weak self] data in
             self?.onData?(data)
+        }
+
+        socket.onText = { [weak self] _ in
+            self?.onText?()
         }
     }
 }

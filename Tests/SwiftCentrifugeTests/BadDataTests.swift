@@ -34,10 +34,11 @@ final class BadDataTests: @unchecked Sendable {
 
     deinit { server.stop() }
 
-    private func client(minDelay: Double, maxDelay: Double) -> CentrifugeClient {
+    private func client(minDelay: Double, maxDelay: Double, native: Bool = false) -> CentrifugeClient {
         var cfg = CentrifugeClientConfig()
         cfg.minReconnectDelay = minDelay
         cfg.maxReconnectDelay = maxDelay
+        cfg.useNativeWebSocket = native
         return CentrifugeClient(endpoint: server.url, config: cfg, delegate: delegate)
     }
 
@@ -64,6 +65,22 @@ final class BadDataTests: @unchecked Sendable {
         #expect(delegate.events == [
             "connecting 0", "connected", "message before", "transport error", "connecting 1", "connected",
         ])
+    }
+
+    /// The Protobuf protocol has binary frames only.
+    @Test(arguments: [false, true])
+    func reconnectsOnATextFrame(native: Bool) async throws {
+        let first = Expectation("connected"), second = Expectation("connected again")
+        second.expectedFulfillmentCount = 2
+        delegate.onConnectedHandler = { first.fulfill(); second.fulfill() }
+        let client = self.client(minDelay: 0.01, maxDelay: 0.05, native: native)
+        client.connect()
+        defer { client.disconnect() }
+        await fulfillment(of: [first], within: 5)
+
+        server.sendText("<html>Please log in</html>")
+        await fulfillment(of: [second], within: 5)
+        #expect(delegate.events == ["connecting 0", "connected", "transport error", "connecting 1", "connected"])
     }
 
     @Test func reconnectsWhenItComesInsteadOfTheConnectReply() async throws {
