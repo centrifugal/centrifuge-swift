@@ -258,6 +258,9 @@ public class CentrifugeClient: @unchecked Sendable {
     fileprivate var subscriptionsById = [Int64: CentrifugeSubscription]()
     fileprivate var serverSubs = [String: ServerSubscription]()
     fileprivate var reconnectAttempts = 0
+    // Connections in a row that ended with data that can't be decoded.
+    fileprivate var badDataAttempts = 0
+    fileprivate var connectedAt = DispatchTime.now()
     fileprivate var disconnectOpts: CentrifugeDisconnectOptions?
     fileprivate var refreshTask: DispatchWorkItem?
     fileprivate var refreshRequired: Bool = false
@@ -330,6 +333,7 @@ public class CentrifugeClient: @unchecked Sendable {
             strongSelf.state = .connecting
             strongSelf.delegate?.onConnecting(strongSelf, CentrifugeConnectingEvent(code: connectingCodeConnectCalled, reason: "connect called"))
             strongSelf.reconnectAttempts = 0
+            strongSelf.badDataAttempts = 0
             strongSelf.startAttempt()
         }
     }
@@ -352,6 +356,7 @@ public class CentrifugeClient: @unchecked Sendable {
         self.syncQueue.async { [weak self] in
             guard let strongSelf = self else { return }
             strongSelf.reconnectAttempts = 0
+            strongSelf.badDataAttempts = 0
 
             guard strongSelf.reconnectTask != nil else { return }
             strongSelf.scheduleReconnect(immediately: true)
@@ -943,6 +948,7 @@ fileprivate extension CentrifugeClient {
         if let result = res {
             self.state = .connected
             self.reconnectAttempts = 0
+            self.connectedAt = .now()
             self.client = result.client
             self.delegate?.onConnected(self, CentrifugeConnectedEvent(client: result.client, data: result.data))
             for cb in self.connectCallbacks.values {
@@ -1236,25 +1242,54 @@ fileprivate extension CentrifugeClient {
     }
     
     private func handleData(data: Data) {
+        var replies = [Centrifugal_Centrifuge_Protocol_Reply]()
+        var badData: Error?
         do {
-            let replies = try CentrifugeSerializer.deserializeCommands(data: data)
-            let transportId = self.transportId
-            for reply in replies {
-                // A message earlier in this frame ended the connection (a disconnect
-                // push, an error reply): the rest of the frame belongs to it too.
-                guard self.transportId == transportId else { break }
-                if reply.id > 0 {
-                    self.opCallbacks[reply.id]?(CentrifugeResolveData(error: nil, reply: reply))
+            try CentrifugeSerializer.deserializeCommands(data: data, into: &replies)
+        } catch {
+            badData = error
+        }
+        let transportId = self.transportId
+        for reply in replies {
+            // A message earlier in this frame ended the connection (a disconnect
+            // push, an error reply): the rest of the frame belongs to it too.
+            guard self.transportId == transportId else { return }
+            if reply.id > 0 {
+                self.opCallbacks[reply.id]?(CentrifugeResolveData(error: nil, reply: reply))
+            } else {
+                if !reply.hasPush {
+                    self.handlePing()
                 } else {
-                    if !reply.hasPush {
-                        self.handlePing()
-                    } else {
-                        self.handlePush(push: reply.push)
-                    }
+                    self.handlePush(push: reply.push)
                 }
             }
-        } catch {
-            self.log.error("error deserializeCommands: \(error)")
+        }
+        if let badData = badData, self.transportId == transportId {
+            self.handleBadData(error: badData)
+        }
+    }
+
+    // Data that can't be decoded is almost always a proxy or a login page of a
+    // network in the way, which goes away: reconnect. Skipping it could lose a
+    // message without anyone knowing.
+    private func handleBadData(error: Error) {
+        self.log.error("error deserializeCommands: \(error)")
+        self.closeTransport()
+        self.delegate?.onError(self, CentrifugeErrorEvent(error: CentrifugeError.transportError(error: error)))
+        self.processDisconnect(code: connectingCodeTransportClosed, reason: "bad data", reconnect: true, badData: true)
+    }
+
+    // A faulty server can send bad data after every connect, which alone starts the
+    // reconnect delay from the minimum: make it grow while connections keep ending
+    // this way. Called when an established connection ends.
+    private func countBadData(_ badData: Bool) {
+        let lasted = Double(DispatchTime.now().uptimeNanoseconds - self.connectedAt.uptimeNanoseconds) / 1_000_000_000
+        if !badData || lasted > self.config.maxReconnectDelay {
+            self.badDataAttempts = 0
+        }
+        if badData {
+            self.reconnectAttempts = max(self.reconnectAttempts, self.badDataAttempts)
+            self.badDataAttempts += 1
         }
     }
     
@@ -1340,13 +1375,16 @@ fileprivate extension CentrifugeClient {
     }
     
     // Caller must synchronize access.
-    private func processDisconnect(code: UInt32, reason: String, reconnect: Bool) {
+    private func processDisconnect(code: UInt32, reason: String, reconnect: Bool, badData: Bool = false) {
         assertIsOnQueue(syncQueue)
         if self.state == .disconnected {
             return
         }
         
         let previousState = self.state
+        if previousState == .connected {
+            self.countBadData(badData)
+        }
 
         // Close the transport before anything else, so that events emitted below
         // never see it, and frames it already read are not delivered.
