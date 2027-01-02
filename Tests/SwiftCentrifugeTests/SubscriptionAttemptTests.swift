@@ -263,6 +263,60 @@ final class SubscriptionAttemptTests: @unchecked Sendable {
         #expect(subscribeCommands().map(\.subscribe.token) == ["first", "first", "first", "second"])
     }
 
+    /// A token the server refused for good isn't used by the next subscribe(), whether the
+    /// subscribe or a refresh was refused. Without a getter it's kept.
+    @Test(arguments: [true, false]) func refusedToken(getter: Bool) async throws {
+        let server = self.server
+        let tokens = {
+            server.received().compactMap { cmd -> String? in
+                cmd.hasSubscribe ? cmd.subscribe.token : cmd.hasSubRefresh ? cmd.subRefresh.token : nil
+            }
+        }
+        server.onCommand = { cmd in
+            guard cmd.hasSubscribe || cmd.hasSubRefresh else { return nil }
+            var r = FakeCentrifugoServer.PReply()
+            r.id = cmd.id
+            let token = cmd.hasSubscribe ? cmd.subscribe.token : cmd.subRefresh.token
+            // The first subscribe and the refresh of the second one are refused.
+            if token == "token1" || token == "token3" || tokens() == ["static"] {
+                r.error.code = 103
+                r.error.message = "permission denied"
+            } else {
+                r.subscribe.expires = getter
+                r.subscribe.ttl = 1
+            }
+            return r
+        }
+        let delegate = ClientDelegate()
+        let client = makeClient(delegate: delegate)
+        client.connect()
+        defer { client.disconnect() }
+
+        let calls = Getter()
+        calls.autoComplete = []
+        var cfg = CentrifugeSubscriptionConfig()
+        if getter {
+            cfg.tokenGetter = { _, completion in
+                calls.get { _ in }
+                completion(.success("token\(calls.calls)"))
+            }
+        } else {
+            cfg.token = "static"
+        }
+        let d = SubDelegate()
+        let sub = try client.newSubscription(channel: "ch", delegate: d, config: cfg)
+        sub.subscribe()
+        #expect(await waitUntil(3) { tokens().count == 1 && sub.state == .unsubscribed })
+        sub.subscribe()
+        #expect(await waitUntil(3) { d.subscribedCount == 1 })
+        if getter {
+            #expect(await waitUntil(5) { tokens().count == 3 && sub.state == .unsubscribed })
+            sub.subscribe()
+            #expect(await waitUntil(3) { d.subscribedCount == 2 })
+        }
+        #expect(tokens() == (getter ? ["token1", "token2", "token3", "token4"] : ["static", "static"]))
+    }
+
     /// A refresh token request still pending when the subscription resubscribes
     /// does not refresh the new subscribed session, which runs its own refresh.
     @Test func refreshOfPreviousSessionNotUsed() async throws {

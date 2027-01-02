@@ -323,6 +323,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
                         strongSelf.emitSubscribeError(err: err)
                         return
                     } else {
+                        strongSelf.dropRefusedToken()
                         strongSelf.moveToUnsubscribed(sendUnsubscribe: false, code: code, reason: message)
                         return
                     }
@@ -525,6 +526,14 @@ public class CentrifugeSubscription: @unchecked Sendable {
         self.refreshTask = refreshTask
     }
     
+    /// The server refused the subscription for good, maybe because of the token: a later
+    /// subscribe() gets a new one. Without a getter there is none to get.
+    private func dropRefusedToken() {
+        if self.config.tokenGetter != nil {
+            self.token = nil
+        }
+    }
+    
     func refreshWithToken(token: String, attempt: UInt64) {
         self.centrifuge?.syncQueue.async { [weak self] in
             guard let strongSelf = self, strongSelf.isCurrentSession(attempt) else { return }
@@ -536,6 +545,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
                     switch err {
                     case CentrifugeError.replyError(let code, let message, let temporary):
                         if !temporary {
+                            strongSelf.dropRefusedToken()
                             strongSelf.moveToUnsubscribed(sendUnsubscribe: true, code: code, reason: message)
                             return
                         }
