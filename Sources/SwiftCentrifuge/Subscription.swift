@@ -125,7 +125,9 @@ public class CentrifugeSubscription: @unchecked Sendable {
     weak var delegate: CentrifugeSubscriptionDelegate?
     var config: CentrifugeSubscriptionConfig
     
-    private var callbacks: [String: ((Error?) -> ())] = [:]
+    /// Calls that wait for the subscription, in the order the app made them: that of the keys.
+    private var callbacks: [UInt64: ((Error?) -> ())] = [:]
+    private var lastCallback: UInt64 = 0
     private weak var centrifuge: CentrifugeClient?
     private let log: CentrifugeLogger
     
@@ -321,6 +323,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
                         strongSelf.emitSubscribeError(err: err)
                         return
                     } else {
+                        strongSelf.dropRefusedToken()
                         strongSelf.moveToUnsubscribed(sendUnsubscribe: false, code: code, reason: message)
                         return
                     }
@@ -355,7 +358,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
             // server (0 when not negotiated — also clears a stale ID from a previous
             // subscribe session).
             strongSelf.setPushId(result.id)
-            for cb in strongSelf.callbacks.values {
+            for (_, cb) in strongSelf.callbacks.sorted(by: { $0.key < $1.key }) {
                 cb(nil)
             }
             strongSelf.callbacks.removeAll(keepingCapacity: false)
@@ -523,6 +526,14 @@ public class CentrifugeSubscription: @unchecked Sendable {
         self.refreshTask = refreshTask
     }
     
+    /// The server refused the subscription for good, maybe because of the token: a later
+    /// subscribe() gets a new one. Without a getter there is none to get.
+    private func dropRefusedToken() {
+        if self.config.tokenGetter != nil {
+            self.token = nil
+        }
+    }
+    
     func refreshWithToken(token: String, attempt: UInt64) {
         self.centrifuge?.syncQueue.async { [weak self] in
             guard let strongSelf = self, strongSelf.isCurrentSession(attempt) else { return }
@@ -534,6 +545,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
                     switch err {
                     case CentrifugeError.replyError(let code, let message, let temporary):
                         if !temporary {
+                            strongSelf.dropRefusedToken()
                             strongSelf.moveToUnsubscribed(sendUnsubscribe: true, code: code, reason: message)
                             return
                         }
@@ -633,6 +645,9 @@ public class CentrifugeSubscription: @unchecked Sendable {
                         }
                         strongSelf.centrifuge?.syncQueue.async { [weak self] in
                             guard let strongSelf = self, strongSelf.attempt == attempt, strongSelf.state == .subscribing else { return }
+                            // Kept for the next subscribes, until the server refuses it: a
+                            // reconnect mustn't ask the app's backend for every channel.
+                            strongSelf.token = token
                             strongSelf.sendSubscribe(channel: strongSelf.channel, token: token, attempt: attempt)
                         }
                     case .failure(let error):
@@ -676,15 +691,16 @@ public class CentrifugeSubscription: @unchecked Sendable {
             
             // OK, let's wait.
             
-            let uid = UUID().uuidString
+            strongSelf.lastCallback += 1
+            let id = strongSelf.lastCallback
             
             let timeoutTask = DispatchWorkItem { [weak self] in
                 guard let strongSelf = self else { return }
-                strongSelf.callbacks[uid] = nil
+                strongSelf.callbacks[id] = nil
                 completion(CentrifugeError.timeout)
             }
             
-            strongSelf.callbacks[uid] = { [weak self] error in
+            strongSelf.callbacks[id] = { [weak self] error in
                 guard self != nil else { return }
                 timeoutTask.cancel()
                 completion(error)
@@ -743,7 +759,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
         // Channel compaction ID is no longer valid once unsubscribed.
         self.setPushId(0)
 
-        for cb in self.callbacks.values {
+        for (_, cb) in self.callbacks.sorted(by: { $0.key < $1.key }) {
             cb(CentrifugeError.subscriptionUnsubscribed)
         }
 
