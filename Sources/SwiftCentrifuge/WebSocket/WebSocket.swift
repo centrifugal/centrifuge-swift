@@ -1280,10 +1280,8 @@ class WebSocket : NSObject, StreamDelegate, WebSocketClient, WSStreamDelegate, @
                     dequeueWrite(data as Data, code: .pong)
                 }
             } else if response.code == .textFrame {
-                guard let str = String(data: response.buffer! as Data, encoding: .utf8) else {
-                    writeError(CloseCode.encoding.rawValue)
-                    return false
-                }
+                // Also when it isn't valid UTF-8: the client ends the connection on any text frame.
+                let str = String(decoding: response.buffer! as Data, as: UTF8.self)
                 if canDispatch {
                     callbackQueue.async { [weak self] in
                         guard let self = self else { return }

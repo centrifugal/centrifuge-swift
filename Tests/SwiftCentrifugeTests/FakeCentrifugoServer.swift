@@ -204,7 +204,7 @@ final class FakeCentrifugoServer: @unchecked Sendable {
     func sendFrame(_ replies: [PReply], followedBy raw: Data = Data()) { send(currentConn(), replies, followedBy: raw) }
 
     /// Send a text frame: the Protobuf protocol has binary ones only.
-    func sendText(_ text: String) { send(currentConn(), [], followedBy: Data(text.utf8), text: true) }
+    func sendText(_ text: Data) { send(currentConn(), [], followedBy: text, text: true) }
 
     /// Send a raw push (wrapped in a reply) to the active connection.
     func sendPush(_ push: PPush) { var r = PReply(); r.push = push; sendReply(r) }

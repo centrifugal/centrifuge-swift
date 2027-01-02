@@ -68,8 +68,8 @@ final class BadDataTests: @unchecked Sendable {
     }
 
     /// The Protobuf protocol has binary frames only.
-    @Test(arguments: [false, true])
-    func reconnectsOnATextFrame(native: Bool) async throws {
+    @Test(arguments: [false, true], [Data("<html>Please log in</html>".utf8), Data([0x3C, 0x68, 0xE9, 0x3E])])
+    func reconnectsOnATextFrame(native: Bool, text: Data) async throws {
         let first = Expectation("connected"), second = Expectation("connected again")
         second.expectedFulfillmentCount = 2
         delegate.onConnectedHandler = { first.fulfill(); second.fulfill() }
@@ -78,7 +78,7 @@ final class BadDataTests: @unchecked Sendable {
         defer { client.disconnect() }
         await fulfillment(of: [first], within: 5)
 
-        server.sendText("<html>Please log in</html>")
+        server.sendText(text)
         await fulfillment(of: [second], within: 5)
         #expect(delegate.events == ["connecting 0", "connected", "transport error", "connecting 1", "connected"])
     }

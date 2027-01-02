@@ -117,6 +117,11 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
 
                 case .failure(let error):
                     self.log.trace("Read error: \(error)")
+                    // A text frame that isn't valid UTF-8, or another frame that breaks WebSocket.
+                    let nsError = error as NSError
+                    if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EPROTO) {
+                        self.onText?()
+                    }
                     return
             }
 
