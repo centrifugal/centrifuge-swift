@@ -248,7 +248,9 @@ public class CentrifugeClient: @unchecked Sendable {
     fileprivate var commandId: UInt32 = 0
     fileprivate var commandIdLock: NSLock = NSLock()
     fileprivate var opCallbacks: [UInt32: ((CentrifugeResolveData) -> ())] = [:]
-    fileprivate var connectCallbacks: [String: ((Error?) -> ())] = [:]
+    /// Calls that wait for the connection, in the order the app made them: that of the keys.
+    fileprivate var connectCallbacks: [UInt64: ((Error?) -> ())] = [:]
+    fileprivate var lastConnectCallback: UInt64 = 0
     fileprivate let subscriptionsLock = NSLock()
     fileprivate var subscriptions = [CentrifugeSubscription]()
     // Channel compaction: numeric channel ID → subscription, used to route pushes
@@ -955,7 +957,7 @@ fileprivate extension CentrifugeClient {
             self.connectedAt = .now()
             self.client = result.client
             self.delegate?.onConnected(self, CentrifugeConnectedEvent(client: result.client, data: result.data))
-            for cb in self.connectCallbacks.values {
+            for (_, cb) in self.connectCallbacks.sorted(by: { $0.key < $1.key }) {
                 cb(nil)
             }
             self.connectCallbacks.removeAll(keepingCapacity: false)
@@ -1076,16 +1078,17 @@ fileprivate extension CentrifugeClient {
         
         // OK, let's wait.
         
-        let uid = UUID().uuidString
+        self.lastConnectCallback += 1
+        let id = self.lastConnectCallback
         
         let timeoutTask = DispatchWorkItem { [weak self] in
             guard let strongSelf = self else { return }
-            strongSelf.connectCallbacks[uid] = nil
+            strongSelf.connectCallbacks[id] = nil
             completion(CentrifugeError.timeout)
         }
         self.scheduleTimeout(after: self.config.timeout, timeoutTask)
         
-        self.connectCallbacks[uid] = { error in
+        self.connectCallbacks[id] = { error in
             timeoutTask.cancel()
             completion(error)
         }
@@ -1458,7 +1461,7 @@ fileprivate extension CentrifugeClient {
         if !reconnect {
             let connectCallbacks = self.connectCallbacks
             self.connectCallbacks.removeAll()
-            for resolveFunc in connectCallbacks.values {
+            for (_, resolveFunc) in connectCallbacks.sorted(by: { $0.key < $1.key }) {
                 resolveFunc(CentrifugeError.clientDisconnected)
             }
         }

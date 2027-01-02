@@ -125,7 +125,9 @@ public class CentrifugeSubscription: @unchecked Sendable {
     weak var delegate: CentrifugeSubscriptionDelegate?
     var config: CentrifugeSubscriptionConfig
     
-    private var callbacks: [String: ((Error?) -> ())] = [:]
+    /// Calls that wait for the subscription, in the order the app made them: that of the keys.
+    private var callbacks: [UInt64: ((Error?) -> ())] = [:]
+    private var lastCallback: UInt64 = 0
     private weak var centrifuge: CentrifugeClient?
     private let log: CentrifugeLogger
     
@@ -355,7 +357,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
             // server (0 when not negotiated — also clears a stale ID from a previous
             // subscribe session).
             strongSelf.setPushId(result.id)
-            for cb in strongSelf.callbacks.values {
+            for (_, cb) in strongSelf.callbacks.sorted(by: { $0.key < $1.key }) {
                 cb(nil)
             }
             strongSelf.callbacks.removeAll(keepingCapacity: false)
@@ -676,15 +678,16 @@ public class CentrifugeSubscription: @unchecked Sendable {
             
             // OK, let's wait.
             
-            let uid = UUID().uuidString
+            strongSelf.lastCallback += 1
+            let id = strongSelf.lastCallback
             
             let timeoutTask = DispatchWorkItem { [weak self] in
                 guard let strongSelf = self else { return }
-                strongSelf.callbacks[uid] = nil
+                strongSelf.callbacks[id] = nil
                 completion(CentrifugeError.timeout)
             }
             
-            strongSelf.callbacks[uid] = { [weak self] error in
+            strongSelf.callbacks[id] = { [weak self] error in
                 guard self != nil else { return }
                 timeoutTask.cancel()
                 completion(error)
@@ -743,7 +746,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
         // Channel compaction ID is no longer valid once unsubscribed.
         self.setPushId(0)
 
-        for cb in self.callbacks.values {
+        for (_, cb) in self.callbacks.sorted(by: { $0.key < $1.key }) {
             cb(CentrifugeError.subscriptionUnsubscribed)
         }
 

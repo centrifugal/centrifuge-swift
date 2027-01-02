@@ -87,4 +87,45 @@ final class CallWaitTests: @unchecked Sendable {
             Issue.record("expected clientDisconnected, got \(String(describing: failure.get))")
         }
     }
+
+    /// Calls made one after the other reach the server in that order.
+    @Test func callsMadeWhileConnectingKeepTheirOrder() async throws {
+        let hold = Box(true)
+        server.dropCommand = { cmd in cmd.hasConnect && hold.get }
+        let client = makeClient()
+        client.connect()
+        defer { client.disconnect() }
+        #expect(await waitUntil(3) { self.server.received().contains(where: \.hasConnect) })
+
+        for i in 1...40 {
+            client.rpc(method: "\(i)", data: Data()) { _ in }
+        }
+        hold.set(false)
+        server.closeConnection()
+        #expect(await waitUntil(5) { self.server.received().filter(\.hasRpc).count == 40 })
+        #expect(server.received().filter(\.hasRpc).map(\.rpc.method) == (1...40).map { "\($0)" })
+    }
+
+    @Test func callsMadeWhileSubscribingKeepTheirOrder() async throws {
+        let hold = Box(true)
+        server.dropCommand = { cmd in cmd.hasSubscribe && hold.get }
+        let client = makeClient()
+        let delegate = NoopSubscriptionDelegate()
+        let sub = try client.newSubscription(channel: "news", delegate: delegate)
+        client.connect()
+        defer { client.disconnect() }
+        sub.subscribe()
+        #expect(await waitUntil(3) { self.server.received().contains(where: \.hasSubscribe) })
+
+        for i in 1...40 {
+            sub.publish(data: Data("\(i)".utf8)) { _ in }
+        }
+        hold.set(false)
+        server.closeConnection()
+        #expect(await waitUntil(5) { self.server.received().filter(\.hasPublish).count == 40 })
+        let order = server.received().filter(\.hasPublish).map { String(decoding: $0.publish.data, as: UTF8.self) }
+        #expect(order == (1...40).map { "\($0)" })
+    }
+
+    private final class NoopSubscriptionDelegate: CentrifugeSubscriptionDelegate {}
 }
