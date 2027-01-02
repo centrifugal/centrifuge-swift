@@ -249,7 +249,7 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
 /// the client) may be released before the connection is closed.
 ///
 @available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *)
-private final class URLSessionDelegateBox: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+final class URLSessionDelegateBox: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private weak var delegate: URLSessionWebSocketDelegate?
     private let queue: DispatchQueue
     private var openedTask: URLSessionWebSocketTask?
@@ -316,8 +316,10 @@ private final class URLSessionDelegateBox: NSObject, URLSessionWebSocketDelegate
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard let delegate = delegate else {
-            completionHandler(.performDefaultHandling, nil)
+        // Given up during the TLS handshake: nobody checks the certificate as the app wants
+        // it anymore, so don't go on to the request, which carries the app's headers.
+        guard endClosing == nil, let delegate = delegate else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
 
