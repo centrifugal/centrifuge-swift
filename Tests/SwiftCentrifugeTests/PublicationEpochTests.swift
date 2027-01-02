@@ -272,6 +272,56 @@ final class PublicationEpochTests: @unchecked Sendable {
         #expect(req.offset == 0 && req.epoch == "")
     }
 
+    /// Otherwise every resubscribe reports a failed recovery, though nothing was lost.
+    @Test(arguments: [false, true]) func channelWithoutRecoveryIsNotAskedToRecoverAgain(withGetter: Bool) async throws {
+        var replies = 0
+        server.onSubscribe = { _, _ in
+            replies += 1
+            var r = FakeCentrifugoServer.PSubscribeResult()
+            r.recoverable = replies >= 3
+            return r
+        }
+        let client = CentrifugeClient(endpoint: server.url, config: clientConfig())
+        defer { client.disconnect() }
+        let subscribed = (1...4).map { Expectation("subscribed \($0)") }
+        var subCount = 0
+        let d = SubDelegate()
+        d.onSub = {
+            if subCount < subscribed.count { subscribed[subCount].fulfill() }
+            subCount += 1
+        }
+        let position = CentrifugeStreamPosition(offset: 3, epoch: "e")
+        var calls = 0
+        var config = CentrifugeSubscriptionConfig()
+        if withGetter {
+            config.stateGetter = { _, completion in
+                calls += 1
+                completion(.success(position))
+            }
+        } else {
+            config.since = position
+        }
+        let sub = try client.newSubscription(channel: "ch", delegate: d, config: config)
+        sub.subscribe()
+        client.connect()
+        await fulfillment(of: subscribed[0], within: 5)
+        #expect(server.lastSubscribe()?.recover == true)
+        server.closeConnection()
+        await fulfillment(of: subscribed[1], within: 8)
+        #expect(server.lastSubscribe()?.recover == false)
+        #expect(calls == (withGetter ? 1 : 0))
+
+        // An invalidation isn't lost: recovery enabled later would succeed although the
+        // state is outdated.
+        server.unsubscribe("ch", unsubscribedStateInvalidated, "state invalidated")
+        await fulfillment(of: subscribed[2], within: 5)
+        server.closeConnection()
+        await fulfillment(of: subscribed[3], within: 8)
+        let req = try #require(server.lastSubscribe())
+        #expect(req.recover)
+        #expect(req.offset == 0 && req.epoch == "_")
+    }
+
     @Test(arguments: [false, true]) func replyWithOnlyAnOffsetIsTaken(serverSide: Bool) async throws {
         let asked = try await positionsAsked(serverSide: serverSide, replies: [(10, "e1"), (5, ""), (0, "")])
         #expect(asked == ["10 e1", "5 "])

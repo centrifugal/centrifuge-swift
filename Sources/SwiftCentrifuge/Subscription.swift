@@ -95,6 +95,9 @@ public class CentrifugeSubscription: @unchecked Sendable {
     private var internalState: CentrifugeSubscriptionState = .unsubscribed
     
     private var recover: Bool = false
+    // since or stateGetter gave a position: stateGetter isn't called until the server
+    // refuses to recover from it.
+    private var stateLoaded: Bool = false
     private var offset: UInt64 = 0
     private var epoch: String = ""
     private var prevValue: Data?
@@ -134,6 +137,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
         self.log = log
         if let since = config.since {
             self.recover = true
+            self.stateLoaded = true
             self.offset = since.offset
             self.epoch = since.epoch
         }
@@ -288,6 +292,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
                         // next subscribe attempt calls the getter to reload app state from
                         // scratch. No error event emitted — matches other SDKs.
                         strongSelf.recover = false
+                        strongSelf.stateLoaded = false
                         strongSelf.offset = 0
                         strongSelf.epoch = ""
                         strongSelf.prevValue = nil
@@ -575,12 +580,13 @@ public class CentrifugeSubscription: @unchecked Sendable {
         // server try recovery — the getter is only called again if recovery fails.
         self.attempt &+= 1
         let attempt = self.attempt
-        if self.config.stateGetter != nil && !self.recover {
+        if self.config.stateGetter != nil && !self.stateLoaded {
             self.getSubscriptionState(channel: self.channel, completion: { [weak self] result in
                 guard let strongSelf = self, strongSelf.attempt == attempt, strongSelf.state == .subscribing else { return }
                 switch result {
                 case .success(let position):
                     strongSelf.recover = true
+                    strongSelf.stateLoaded = true
                     strongSelf.offset = position.offset
                     strongSelf.epoch = position.epoch
                     strongSelf.continueResubscribe(attempt: attempt)
@@ -802,9 +808,12 @@ public class CentrifugeSubscription: @unchecked Sendable {
         // resubscribes (the sentinel is not sent). The real epoch/offset are
         // adopted from the subscribe reply.
         // Only for a subscription with a position: a reply without one keeps what is
-        // stored, and the sentinel would report a loss that didn't happen.
+        // stored, and the sentinel would report a loss that didn't happen. A reply
+        // without recovery clears the recover flag, but leaves the position.
+        if self.recover || self.stateLoaded || self.offset > 0 || !self.epoch.isEmpty {
+            self.epoch = "_"
+        }
         self.offset = 0
-        self.epoch = self.recover ? "_" : ""
         self.prevValue = nil
         self.setPushId(0)
     }
