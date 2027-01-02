@@ -16,6 +16,16 @@ final class RawWebSocketServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "raw.ws.server")
     private let lock = NSLock()
     private var current: NWConnection?
+    private var open = Set<ObjectIdentifier>()
+    private var _upgraded = 0
+
+    /// How long the answer to the upgrade of the n-th connection (from 0) takes.
+    var upgradeDelay: ((Int) -> TimeInterval)?
+
+    /// Connections that the client has not closed yet.
+    var openConnections: Int { lock.lock(); defer { lock.unlock() }; return open.count }
+    /// Upgrades requested so far.
+    var upgraded: Int { lock.lock(); defer { lock.unlock() }; return _upgraded }
 
     /// Called on the server queue for every command the client sends.
     var onCommand: ((PCommand) -> Void)?
@@ -27,7 +37,7 @@ final class RawWebSocketServer: @unchecked Sendable {
         listener = try NWListener(using: .tcp, on: .any)
         listener.newConnectionHandler = { [weak self] conn in
             guard let self = self else { return }
-            self.lock.lock(); self.current = conn; self.lock.unlock()
+            self.lock.lock(); self.current = conn; self.open.insert(ObjectIdentifier(conn)); self.lock.unlock()
             conn.start(queue: self.queue)
             self.readUpgrade(conn, Data())
         }
@@ -73,9 +83,15 @@ final class RawWebSocketServer: @unchecked Sendable {
         return out.property(forKey: .dataWrittenToMemoryStreamKey) as! Data
     }
 
+    private func closed(_ conn: NWConnection) {
+        lock.lock(); open.remove(ObjectIdentifier(conn)); lock.unlock()
+        conn.cancel()
+    }
+
     private func readUpgrade(_ conn: NWConnection, _ buffered: Data) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-            guard let self = self, error == nil, !isComplete || data != nil else { return }
+            guard let self = self else { return }
+            guard error == nil, !isComplete || data != nil else { self.closed(conn); return }
             var buffer = buffered
             if let data = data { buffer.append(data) }
             guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
@@ -89,7 +105,10 @@ final class RawWebSocketServer: @unchecked Sendable {
             let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
             let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
                 "Sec-WebSocket-Accept: \(accept)\r\nSec-WebSocket-Protocol: centrifuge-protobuf\r\n\r\n"
-            conn.send(content: Data(response.utf8), completion: .contentProcessed { _ in })
+            self.lock.lock(); let n = self._upgraded; self._upgraded += 1; self.lock.unlock()
+            self.queue.asyncAfter(deadline: .now() + (self.upgradeDelay?(n) ?? 0)) {
+                conn.send(content: Data(response.utf8), completion: .contentProcessed { _ in })
+            }
             self.readFrames(conn, Data(buffer[end.upperBound...]))
         }
     }
@@ -107,10 +126,11 @@ final class RawWebSocketServer: @unchecked Sendable {
             stream.close()
         }
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-            guard let self = self, error == nil else { return }
+            guard let self = self else { return }
+            guard error == nil else { self.closed(conn); return }
             var next = buffer
             if let data = data { next.append(data) }
-            if isComplete && data == nil { return }
+            if isComplete && data == nil { self.closed(conn); return }
             self.readFrames(conn, next)
         }
     }

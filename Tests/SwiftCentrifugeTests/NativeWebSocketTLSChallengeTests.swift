@@ -74,6 +74,34 @@ struct NativeWebSocketTLSChallengeTests {
         await fulfillment(of: completed, within: 1)
     }
 
+    /// A connection given up during its TLS handshake goes no further: default handling
+    /// could accept a certificate that the app's handler (pinning) would refuse.
+    @Test(arguments: [true, false])
+    func challengeAfterCloseIsCancelled(released: Bool) async {
+        guard #available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *) else { return }
+        var (ws, queue): (NativeWebSocket?, DispatchQueue) = makeSocket(tlsChallengeHandler: { _, completion in
+            completion(.useCredential, nil)
+        })
+        let box = URLSessionDelegateBox(delegate: ws, queue: queue)
+        let completed = Expectation("completion called")
+        let session = URLSession(configuration: .ephemeral)
+        // Not resumed: nothing is sent.
+        let task = session.webSocketTask(with: URL(string: "wss://example.com/connection/websocket")!)
+        if released { ws = nil }
+
+        queue.sync {
+            if !released { box.close(task, of: session) }
+            box.urlSession(session, didReceive: makeChallenge()) { disposition, credential in
+                #expect(disposition == .cancelAuthenticationChallenge)
+                #expect(credential == nil)
+                completed.fulfill()
+            }
+        }
+
+        await fulfillment(of: completed, within: 1)
+        _ = ws
+    }
+
     @Test func configuredHandlerIsInvokedAndItsDecisionIsForwarded() async {
         guard #available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *) else { return }
         let challenge = makeChallenge()

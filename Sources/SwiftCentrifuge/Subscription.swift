@@ -316,7 +316,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
                         strongSelf.emitSubscribeError(err: err)
                         return
                     } else {
-                        self?.processUnsubscribe(sendUnsubscribe: false, code: code, reason: message)
+                        strongSelf.moveToUnsubscribed(sendUnsubscribe: false, code: code, reason: message)
                         return
                     }
                 case CentrifugeError.timeout:
@@ -527,7 +527,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
                     switch err {
                     case CentrifugeError.replyError(let code, let message, let temporary):
                         if !temporary {
-                            self?.processUnsubscribe(sendUnsubscribe: true, code: code, reason: message)
+                            strongSelf.moveToUnsubscribed(sendUnsubscribe: true, code: code, reason: message)
                             return
                         }
                     case CentrifugeError.clientDisconnected:
@@ -705,6 +705,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
         }
     }
     
+    /// Ends the subscription from any thread: the app's unsubscribe() and a removal.
     func processUnsubscribe(sendUnsubscribe: Bool, code: UInt32, reason: String) {
         // `self` subscription should not be weakified before sending to `async`
         // (i.e. keeping the strong reference should be safe)
@@ -713,33 +714,40 @@ public class CentrifugeSubscription: @unchecked Sendable {
         // - no callbacks or delegates will be invoked
         // - the client will not send "unsubscribe" command to the server
         self.centrifuge?.syncQueue.async {
-            if self.state == .unsubscribed {
-                return
-            }
+            self.moveToUnsubscribed(sendUnsubscribe: sendUnsubscribe, code: code, reason: reason)
+        }
+    }
 
-            self.refreshTask?.cancel()
-            self.resubscribeTask?.cancel()
+    /// Ends the subscription now. What the server or a token getter decided about the
+    /// current attempt must use this one: queued, it could run after an unsubscribe()
+    /// and subscribe() of the app and end the newer attempt. Runs on the client syncQueue.
+    func moveToUnsubscribed(sendUnsubscribe: Bool, code: UInt32, reason: String) {
+        if self.state == .unsubscribed {
+            return
+        }
 
-            self.state = .unsubscribed
-            self.attempt &+= 1
-            self.resubscribeAttempts = 0
-            // Channel compaction ID is no longer valid once unsubscribed.
-            self.setPushId(0)
+        self.refreshTask?.cancel()
+        self.resubscribeTask?.cancel()
 
-            for cb in self.callbacks.values {
-                cb(CentrifugeError.subscriptionUnsubscribed)
-            }
+        self.state = .unsubscribed
+        self.attempt &+= 1
+        self.resubscribeAttempts = 0
+        // Channel compaction ID is no longer valid once unsubscribed.
+        self.setPushId(0)
 
-            self.callbacks.removeAll(keepingCapacity: true)
+        for cb in self.callbacks.values {
+            cb(CentrifugeError.subscriptionUnsubscribed)
+        }
 
-            self.delegate?.onUnsubscribed(
-                self,
-                CentrifugeUnsubscribedEvent(code: code, reason: reason)
-            )
+        self.callbacks.removeAll(keepingCapacity: true)
 
-            if sendUnsubscribe {
-                self.centrifuge?.unsubscribe(sub: self)
-            }
+        self.delegate?.onUnsubscribed(
+            self,
+            CentrifugeUnsubscribedEvent(code: code, reason: reason)
+        )
+
+        if sendUnsubscribe {
+            self.centrifuge?.unsubscribe(sub: self)
         }
     }
     
@@ -752,7 +760,7 @@ public class CentrifugeSubscription: @unchecked Sendable {
     }
 
     private func failUnauthorized(sendUnsubscribe: Bool) -> Void {
-        self.processUnsubscribe(sendUnsubscribe: sendUnsubscribe, code: unsubscribedCodeUnauthorized, reason: "unauthorized")
+        self.moveToUnsubscribed(sendUnsubscribe: sendUnsubscribe, code: unsubscribedCodeUnauthorized, reason: "unauthorized")
     }
 
     // Update the channel compaction ID registration in the client's push routing
