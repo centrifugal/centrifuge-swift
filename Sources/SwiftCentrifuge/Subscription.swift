@@ -338,8 +338,13 @@ public class CentrifugeSubscription: @unchecked Sendable {
             guard let result = res else { return }
             
             strongSelf.recover = result.recoverable
-            strongSelf.epoch = result.epoch
-            strongSelf.offset = result.offset
+            // A reply with neither an offset nor an epoch has no position: the server
+            // knows no stream of the channel, e.g. its broker read from a replica that
+            // lags behind. It doesn't replace the position known already.
+            if result.offset > 0 || !result.epoch.isEmpty {
+                strongSelf.epoch = result.epoch
+                strongSelf.offset = result.offset
+            }
             strongSelf.deltaNegotiated = result.delta
             // Channel compaction: register the numeric channel ID assigned by the
             // server (0 when not negotiated — also clears a stale ID from a previous
@@ -364,9 +369,6 @@ public class CentrifugeSubscription: @unchecked Sendable {
             result.publications.forEach { [weak self] pub in
                 guard let strongSelf = self else { return }
                 strongSelf.handlePublication(pub: pub)
-            }
-            if result.publications.isEmpty {
-                strongSelf.offset = result.offset
             }
         })
     }
@@ -799,8 +801,10 @@ public class CentrifugeSubscription: @unchecked Sendable {
         // (app reloads via its recovery-failure path); a non-recoverable one just
         // resubscribes (the sentinel is not sent). The real epoch/offset are
         // adopted from the subscribe reply.
+        // Only for a subscription with a position: a reply without one keeps what is
+        // stored, and the sentinel would report a loss that didn't happen.
         self.offset = 0
-        self.epoch = "_"
+        self.epoch = self.recover ? "_" : ""
         self.prevValue = nil
         self.setPushId(0)
     }

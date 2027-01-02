@@ -163,4 +163,123 @@ final class PublicationEpochTests: @unchecked Sendable {
         #expect(req.epoch == "E1", "reconnect must carry the epoch of the first publication")
         #expect(req.offset == 1)
     }
+
+    // MARK: - Replies without a position
+
+    /// Connects and reconnects twice, and returns the positions asked to recover from,
+    /// as "offset epoch". The publication comes after the second reply.
+    private func positionsAsked(
+        serverSide: Bool, replies: [(UInt64, String)], pub: (UInt64, String)? = nil
+    ) async throws -> [String] {
+        let lock = NSLock()
+        var count = 0
+        let next: () -> FakeCentrifugoServer.PSubscribeResult = {
+            lock.lock()
+            defer { lock.unlock() }
+            var r = FakeCentrifugoServer.PSubscribeResult()
+            r.recoverable = true
+            r.offset = replies[min(count, replies.count - 1)].0
+            r.epoch = replies[min(count, replies.count - 1)].1
+            count += 1
+            return r
+        }
+        if serverSide {
+            server.onCommand = { cmd in
+                guard cmd.hasConnect else { return nil }
+                var result = FakeCentrifugoServer.PConnectResult()
+                result.client = "fake-client"
+                result.subs = ["news": next()]
+                var reply = FakeCentrifugoServer.PReply()
+                reply.id = cmd.id
+                reply.connect = result
+                return reply
+            }
+        } else {
+            server.onSubscribe = { _, _ in next() }
+        }
+
+        let subscribed = (0..<3).map { Expectation("subscribed \($0)") }
+        let published = Expectation("publication")
+        var subCount = 0
+        let onSub = {
+            if subCount < subscribed.count { subscribed[subCount].fulfill() }
+            subCount += 1
+        }
+        let cd = ClientDelegate()
+        let sd = SubDelegate()
+        let client = CentrifugeClient(endpoint: server.url, config: clientConfig(), delegate: cd)
+        defer { client.disconnect() }
+        if serverSide {
+            cd.onServerSub = onSub
+            cd.onServerPub = { published.fulfill() }
+        } else {
+            sd.onSub = onSub
+            sd.onPub = { published.fulfill() }
+            try client.newSubscription(channel: "news", delegate: sd, config: CentrifugeSubscriptionConfig()).subscribe()
+        }
+        client.connect()
+        await fulfillment(of: subscribed[0], within: 5)
+        server.closeConnection()
+        await fulfillment(of: subscribed[1], within: 8)
+        if let (offset, epoch) = pub {
+            publish("news", offset: offset, epoch: epoch)
+            await fulfillment(of: published, within: 5)
+        }
+        server.closeConnection()
+        await fulfillment(of: subscribed[2], within: 8)
+
+        let commands = server.received()
+        let requests = serverSide
+            ? commands.filter { $0.hasConnect }.compactMap { $0.connect.subs["news"] }
+            : commands.filter { $0.hasSubscribe }.dropFirst().map { $0.subscribe }
+        return requests.map { "\($0.offset) \($0.epoch)" }
+    }
+
+    /// Such a reply means that the server knows no stream of the channel, e.g. its broker
+    /// read from a replica that lags behind: without the known position publications
+    /// would be delivered again.
+    @Test(arguments: [false, true]) func replyWithoutPositionKeepsTheKnownOne(serverSide: Bool) async throws {
+        let asked = try await positionsAsked(serverSide: serverSide, replies: [(10, "e1"), (0, ""), (0, "")])
+        #expect(asked == ["10 e1", "10 e1"])
+    }
+
+    /// A reply without a position would keep the sentinel, and the next recovery would
+    /// report a loss that didn't happen.
+    @Test func invalidatedStateWithoutPositionLeavesNoSentinel() async throws {
+        server.onSubscribe = { _, _ in
+            var r = FakeCentrifugoServer.PSubscribeResult()
+            r.recoverable = true
+            return r
+        }
+        let client = CentrifugeClient(endpoint: server.url, config: clientConfig())
+        defer { client.disconnect() }
+        let subscribed = [Expectation("subscribed"), Expectation("subscribed again")]
+        var subCount = 0
+        let d = SubDelegate()
+        d.onSub = {
+            if subCount < subscribed.count { subscribed[subCount].fulfill() }
+            subCount += 1
+        }
+        let sub = try client.newSubscription(channel: "ch", delegate: d, config: CentrifugeSubscriptionConfig())
+        sub.invalidateState()
+        sub.subscribe()
+        client.connect()
+        await fulfillment(of: subscribed[0], within: 5)
+        server.closeConnection()
+        await fulfillment(of: subscribed[1], within: 8)
+        let req = try #require(server.lastSubscribe())
+        #expect(req.recover)
+        #expect(req.offset == 0 && req.epoch == "")
+    }
+
+    @Test(arguments: [false, true]) func replyWithOnlyAnOffsetIsTaken(serverSide: Bool) async throws {
+        let asked = try await positionsAsked(serverSide: serverSide, replies: [(10, "e1"), (5, ""), (0, "")])
+        #expect(asked == ["10 e1", "5 "])
+    }
+
+    @Test(arguments: [false, true]) func epochOfANewStreamIsTaken(serverSide: Bool) async throws {
+        let asked = try await positionsAsked(
+            serverSide: serverSide, replies: [(10, "e1"), (0, ""), (0, "")], pub: (1, "e2"))
+        #expect(asked == ["10 e1", "1 e2"])
+    }
 }
