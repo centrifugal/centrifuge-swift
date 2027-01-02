@@ -33,6 +33,11 @@ final class TransportTests: @unchecked Sendable {
         var connectedCount: Int { lock.lock(); defer { lock.unlock() }; return connected }
     }
 
+    private struct NoLogger: CentrifugeLogger {
+        func log(level: CentrifugeLoggerLevel, message: @autoclosure () -> String,
+                 file: StaticString, function: StaticString, line: UInt) {}
+    }
+
     private final class SubDelegate: CentrifugeSubscriptionDelegate, @unchecked Sendable {
         var onSub: (() -> Void)?
         var onPub: ((CentrifugePublicationEvent) -> Void)?
@@ -169,6 +174,32 @@ final class TransportTests: @unchecked Sendable {
         let before = server.accepted
         client.connect()
         #expect(await waitUntil(3) { server.accepted > before }, "connect() after disconnect() made no attempt")
+    }
+
+    /// Attempts given up just as the server answers their handshake leave no connection
+    /// open. A server that waits for the client would keep each of them.
+    @Test func closedAsHandshakeEnds() async throws {
+        let server = RawWebSocketServer()
+        // Around the 200 ms after which each is given up.
+        server.upgradeDelay = { n in 0.190 + Double(n % 20) / 1000 }
+        try server.start()
+        defer { server.stop() }
+
+        let queue = DispatchQueue(label: "sync")
+        let url = try #require(URL(string: server.url))
+        for _ in 0..<60 {
+            queue.async {
+                let ws = NativeWebSocket(
+                    request: URLRequest(url: url), urlSessionConfigurationProvider: nil,
+                    tlsSkipVerify: false, tlsChallengeHandler: nil, queue: queue,
+                    log: NoLogger())
+                ws.connect()
+                queue.asyncAfter(deadline: .now() + 0.2) { ws.close() }
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(await waitUntil(3) { server.upgraded == 60 }, "upgrades: \(server.upgraded)")
+        #expect(await waitUntil(5) { server.openConnections == 0 }, "open connections: \(server.openConnections)")
     }
 
     /// Messages larger than 1 MiB (URLSessionWebSocketTask's default limit) are

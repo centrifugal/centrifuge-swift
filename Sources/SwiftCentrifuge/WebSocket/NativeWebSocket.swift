@@ -28,6 +28,12 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
     /// The websocket is considered 'active' when `task` is not nil
     private var task: URLSessionWebSocketTask?
 
+    /// Whether the handshake of `task` is over.
+    private var opened = false
+
+    /// A task closed during its handshake, until it is cancelled, see `close()`.
+    private var closingTask: URLSessionWebSocketTask?
+
     init(request: URLRequest, urlSessionConfigurationProvider: URLSessionConfigurationProvider?,
          tlsSkipVerify: Bool, tlsChallengeHandler: CentrifugeTLSChallengeHandler?, queue: DispatchQueue, log: CentrifugeLogger) {
         var request = request
@@ -58,6 +64,7 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
         // connection with it). The server decides how large a message can be.
         task.maximumMessageSize = Int(Int32.max)
         self.task = task
+        self.opened = false
         doRead(task: task)
         task.resume()
     }
@@ -73,6 +80,27 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
         self.task = nil
 
         log.debug("Closing...")
+        if opened {
+            cancel(task)
+            return
+        }
+        // When a task is cancelled just as the server answers the handshake, URLSession
+        // leaves its connection open until the server closes it, and nothing closes it
+        // from here anymore. So let the handshake end first, but don't wait long for a
+        // server that doesn't answer. `self` is kept until then to hear of it.
+        closingTask = task
+        queue.asyncAfter(deadline: .now() + 1) {
+            self.cancelClosingTask()
+        }
+    }
+
+    private func cancelClosingTask() {
+        guard let task = closingTask else { return }
+        closingTask = nil
+        cancel(task)
+    }
+
+    private func cancel(_ task: URLSessionWebSocketTask) {
         task.cancel(with: .normalClosure, reason: nil)
         // Give the close frame a moment, then drop whatever is left: the peer may never
         // answer it (a dead link), and nothing waits for this socket anymore.
@@ -161,6 +189,13 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         assertIsOnQueue(queue)
+        if webSocketTask === closingTask {
+            cancelClosingTask()
+            return
+        }
+        if webSocketTask === task {
+            opened = true
+        }
         log.debug("Connected")
         self.onConnect?()
     }
