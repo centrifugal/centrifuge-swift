@@ -225,6 +225,44 @@ final class SubscriptionAttemptTests: @unchecked Sendable {
         #expect(subscribeCommands().map(\.subscribe.token) == ["fresh"])
     }
 
+    /// The token of the getter is kept: a reconnect doesn't ask for another one, until
+    /// the server refuses it.
+    @Test func tokenOfGetterKeptUntilRefused() async throws {
+        let delegate = ClientDelegate()
+        let client = makeClient(delegate: delegate)
+        client.connect()
+        defer { client.disconnect() }
+        #expect(await waitUntil(3) { delegate.connectedCount == 1 })
+
+        let getter = Getter()
+        var cfg = CentrifugeSubscriptionConfig()
+        cfg.tokenGetter = { _, completion in getter.get(completion) }
+        let d = SubDelegate()
+        let sub = try client.newSubscription(channel: "ch", delegate: d, config: cfg)
+        sub.subscribe()
+        #expect(await waitUntil(3) { getter.calls == 1 })
+        getter.complete(0, .success("first"))
+        #expect(await waitUntil(3) { d.subscribedCount == 1 })
+
+        server.closeConnection()
+        #expect(await waitUntil(5) { d.subscribedCount == 2 })
+        #expect(getter.calls == 1)
+
+        server.onCommand = { cmd in
+            guard cmd.hasSubscribe, cmd.subscribe.token == "first" else { return nil }
+            var r = FakeCentrifugoServer.PReply()
+            r.id = cmd.id
+            r.error.code = 109
+            r.error.message = "token expired"
+            return r
+        }
+        server.closeConnection()
+        #expect(await waitUntil(5) { getter.calls == 2 })
+        getter.complete(1, .success("second"))
+        #expect(await waitUntil(5) { d.subscribedCount == 3 })
+        #expect(subscribeCommands().map(\.subscribe.token) == ["first", "first", "first", "second"])
+    }
+
     /// A refresh token request still pending when the subscription resubscribes
     /// does not refresh the new subscribed session, which runs its own refresh.
     @Test func refreshOfPreviousSessionNotUsed() async throws {
@@ -239,8 +277,8 @@ final class SubscriptionAttemptTests: @unchecked Sendable {
         defer { client.disconnect() }
 
         let getter = Getter()
-        // Calls 0 and 2 are the tokens of the two subscribes.
-        getter.autoComplete = [0, 2]
+        // Call 0 is the token of both subscribes.
+        getter.autoComplete = [0]
         var cfg = CentrifugeSubscriptionConfig()
         cfg.tokenGetter = { _, completion in getter.get(completion) }
         let d = SubDelegate()
@@ -256,14 +294,14 @@ final class SubscriptionAttemptTests: @unchecked Sendable {
         push.channel = "ch"
         push.unsubscribe = u
         server.sendPush(push)
-        // Call 3: the refresh of the second session.
-        #expect(await waitUntil(5) { getter.calls == 4 && d.subscribedCount == 2 })
+        // Call 2: the refresh of the second session.
+        #expect(await waitUntil(5) { getter.calls == 3 && d.subscribedCount == 2 })
 
         getter.complete(1, .success("stale"))
         try await Task.sleep(nanoseconds: 500_000_000)
         #expect(server.received().filter(\.hasSubRefresh).isEmpty)
 
-        getter.complete(3, .success("fresh"))
+        getter.complete(2, .success("fresh"))
         #expect(await waitUntil(3) { !self.server.received().filter(\.hasSubRefresh).isEmpty })
         try await Task.sleep(nanoseconds: 300_000_000)
         #expect(server.received().filter(\.hasSubRefresh).map(\.subRefresh.token) == ["fresh"])

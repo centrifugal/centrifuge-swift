@@ -635,6 +635,9 @@ public class CentrifugeSubscription: @unchecked Sendable {
                         }
                         strongSelf.centrifuge?.syncQueue.async { [weak self] in
                             guard let strongSelf = self, strongSelf.attempt == attempt, strongSelf.state == .subscribing else { return }
+                            // Kept for the next subscribes, until the server refuses it: a
+                            // reconnect mustn't ask the app's backend for every channel.
+                            strongSelf.token = token
                             strongSelf.sendSubscribe(channel: strongSelf.channel, token: token, attempt: attempt)
                         }
                     case .failure(let error):
