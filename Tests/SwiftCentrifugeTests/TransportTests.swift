@@ -202,6 +202,28 @@ final class TransportTests: @unchecked Sendable {
         #expect(await waitUntil(5) { server.openConnections == 0 }, "open connections: \(server.openConnections)")
     }
 
+    /// The same when the app lets go of the client at that moment, with or without a
+    /// disconnect() before.
+    @Test(arguments: [true, false])
+    func clientReleasedAsHandshakeEnds(disconnect: Bool) async throws {
+        let server = RawWebSocketServer()
+        server.upgradeDelay = { n in 0.190 + Double(n % 20) / 1000 }
+        try server.start()
+        defer { server.stop() }
+
+        for _ in 0..<100 {
+            let client = CentrifugeClient(endpoint: server.url, config: makeConfig(native: true))
+            client.connect()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
+                if disconnect { client.disconnect() }
+                // The last reference goes away here.
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(await waitUntil(3) { server.upgraded == 100 }, "upgrades: \(server.upgraded)")
+        #expect(await waitUntil(5) { server.openConnections == 0 }, "open connections: \(server.openConnections)")
+    }
+
     /// Messages larger than 1 MiB (URLSessionWebSocketTask's default limit) are
     /// delivered; the server decides how large a message may be.
     @Test(arguments: [false, true])

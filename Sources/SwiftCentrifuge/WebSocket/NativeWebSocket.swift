@@ -28,11 +28,8 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
     /// The websocket is considered 'active' when `task` is not nil
     private var task: URLSessionWebSocketTask?
 
-    /// Whether the handshake of `task` is over.
-    private var opened = false
-
-    /// A task closed during its handshake, until it is cancelled, see `close()`.
-    private var closingTask: URLSessionWebSocketTask?
+    /// The delegate of `session`, which closes its tasks.
+    private var delegateBox: URLSessionDelegateBox?
 
     init(request: URLRequest, urlSessionConfigurationProvider: URLSessionConfigurationProvider?,
          tlsSkipVerify: Bool, tlsChallengeHandler: CentrifugeTLSChallengeHandler?, queue: DispatchQueue, log: CentrifugeLogger) {
@@ -47,7 +44,13 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
     }
 
     deinit {
-        session?.invalidateAndCancel()
+        guard let session = session else { return }
+        if let task = task, let box = delegateBox {
+            // Released without close().
+            queue.async { box.close(task, of: session) }
+        } else {
+            session.invalidateAndCancel()
+        }
     }
 
     func connect() {
@@ -64,7 +67,6 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
         // connection with it). The server decides how large a message can be.
         task.maximumMessageSize = Int(Int32.max)
         self.task = task
-        self.opened = false
         doRead(task: task)
         task.resume()
     }
@@ -80,35 +82,11 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
         self.task = nil
 
         log.debug("Closing...")
-        if opened {
-            cancel(task)
-            return
+        if let session = session, let box = delegateBox {
+            box.close(task, of: session)
         }
-        // When a task is cancelled just as the server answers the handshake, URLSession
-        // leaves its connection open until the server closes it, and nothing closes it
-        // from here anymore. So let the handshake end first, but don't wait long for a
-        // server that doesn't answer. `self` is kept until then to hear of it.
-        closingTask = task
-        queue.asyncAfter(deadline: .now() + 1) {
-            self.cancelClosingTask()
-        }
-    }
-
-    private func cancelClosingTask() {
-        guard let task = closingTask else { return }
-        closingTask = nil
-        cancel(task)
-    }
-
-    private func cancel(_ task: URLSessionWebSocketTask) {
-        task.cancel(with: .normalClosure, reason: nil)
-        // Give the close frame a moment, then drop whatever is left: the peer may never
-        // answer it (a dead link), and nothing waits for this socket anymore.
-        if let session = session {
-            queue.asyncAfter(deadline: .now() + 1) {
-                session.invalidateAndCancel()
-            }
-        }
+        session = nil
+        delegateBox = nil
     }
 
     func write(data: Data) {
@@ -176,26 +154,20 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
         request.allHTTPHeaderFields?.forEach { httpAdditionalHeaders[$0.key] = $0.value }
         configuration.httpAdditionalHeaders = httpAdditionalHeaders
 
-        let delegate = URLSessionDelegateBox(delegate: self)
+        let delegate = URLSessionDelegateBox(delegate: self, queue: queue)
         let session = URLSession(
             configuration: configuration, 
             delegate: delegate,
             delegateQueue: operationQueue
         )
         self.session = session
+        self.delegateBox = delegate
 
         return session
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         assertIsOnQueue(queue)
-        if webSocketTask === closingTask {
-            cancelClosingTask()
-            return
-        }
-        if webSocketTask === task {
-            opened = true
-        }
         log.debug("Connected")
         self.onConnect?()
     }
@@ -272,18 +244,62 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
 
 
 /// URLSession holds it's delegate by strong reference.
-/// We need a wrapper to break a reference cycle between `NativeWebSocket` and `URLSession`
+/// We need a wrapper to break a reference cycle between `NativeWebSocket` and `URLSession`.
+/// It also closes the tasks, as it lives as long as the session: the `NativeWebSocket` (and
+/// the client) may be released before the connection is closed.
 ///
 @available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *)
 private final class URLSessionDelegateBox: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private weak var delegate: URLSessionWebSocketDelegate?
+    private let queue: DispatchQueue
+    private var openedTask: URLSessionWebSocketTask?
+    /// Ends a task that was closed during its handshake.
+    private var endClosing: (() -> Void)?
 
-    init(delegate: URLSessionWebSocketDelegate?) {
+    init(delegate: URLSessionWebSocketDelegate?, queue: DispatchQueue) {
         self.delegate = delegate
+        self.queue = queue
+    }
+
+    /// Closes the connection of `task`, and then the session.
+    func close(_ task: URLSessionWebSocketTask, of session: URLSession) {
+        assertIsOnQueue(queue)
+        let queue = self.queue
+        let end = {
+            task.cancel(with: .normalClosure, reason: nil)
+            // Give the close frame a moment, then drop whatever is left: the peer may never
+            // answer it (a dead link), and nothing waits for this socket anymore.
+            queue.asyncAfter(deadline: .now() + 1) {
+                session.invalidateAndCancel()
+            }
+        }
+        if task === openedTask {
+            end()
+            return
+        }
+        // When a task is cancelled just as the server answers the handshake, URLSession
+        // leaves its connection open until the server closes it, and nothing closes it
+        // from here anymore. So let the handshake end first, but don't wait long for a
+        // server that doesn't answer.
+        endClosing = end
+        queue.asyncAfter(deadline: .now() + 1) {
+            self.finishClosing()
+        }
+    }
+
+    private func finishClosing() {
+        let end = endClosing
+        endClosing = nil
+        end?()
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didOpenWithProtocol protocol: String?) {
+        if endClosing != nil {
+            finishClosing()
+            return
+        }
+        openedTask = webSocketTask
         delegate?.urlSession?(
             session, webSocketTask: webSocketTask, didOpenWithProtocol: `protocol`)
     }
