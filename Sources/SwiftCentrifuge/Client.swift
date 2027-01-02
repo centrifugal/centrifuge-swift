@@ -1179,7 +1179,7 @@ fileprivate extension CentrifugeClient {
         }
         
         if (unsubscribe.code < 2500) {
-            sub.processUnsubscribe(sendUnsubscribe: false, code: unsubscribe.code, reason: unsubscribe.reason)
+            sub.moveToUnsubscribed(sendUnsubscribe: false, code: unsubscribe.code, reason: unsubscribe.reason)
         } else {
             if unsubscribe.code == unsubscribedStateInvalidated {
                 // State invalidated: drop the subscription token and cached state

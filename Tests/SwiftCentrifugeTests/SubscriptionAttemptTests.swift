@@ -127,6 +127,70 @@ final class SubscriptionAttemptTests: @unchecked Sendable {
         #expect(sub.state == .subscribed)
     }
 
+    /// The app calls unsubscribe() + subscribe() while the refusal of the first
+    /// subscribe is being handled: the refusal does not end the second attempt.
+    @Test(arguments: [UInt32(103), 109])
+    func refusalDoesNotEndNewerSubscribe(code: UInt32) async throws {
+        server.dropCommand = { cmd in cmd.hasSubscribe }
+        let client = makeClient()
+        client.connect()
+        defer { client.disconnect() }
+
+        let subscribed = Expectation("subscribed")
+        let d = SubDelegate()
+        d.onSub = { subscribed.fulfill() }
+        let sub = try client.newSubscription(channel: "ch", delegate: d)
+        sub.subscribe()
+        #expect(await waitUntil(3) { self.subscribeCommands().count == 1 })
+
+        // Hold the client's queue, so that the refusal and then the app's two calls
+        // wait in it in this order.
+        let hold = DispatchSemaphore(value: 0)
+        client.syncQueue.async { hold.wait() }
+        var refusal = FakeCentrifugoServer.PReply()
+        refusal.id = subscribeCommands()[0].id
+        refusal.error.code = code
+        refusal.error.message = "refused"
+        server.sendReply(refusal)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        sub.unsubscribe()
+        sub.subscribe()
+        hold.signal()
+
+        #expect(await waitUntil(3) { self.subscribeCommands().count == 2 })
+        var fresh = FakeCentrifugoServer.PReply()
+        fresh.id = try #require(subscribeCommands().last).id
+        fresh.subscribe = FakeCentrifugoServer.PSubscribeResult()
+        server.sendReply(fresh)
+        await fulfillment(of: subscribed, within: 3)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(sub.state == .subscribed)
+    }
+
+    /// The same with an unsubscribe push of the server.
+    @Test func unsubscribePushDoesNotEndNewerSubscribe() async throws {
+        let client = makeClient()
+        client.connect()
+        defer { client.disconnect() }
+
+        let d = SubDelegate()
+        let sub = try client.newSubscription(channel: "ch", delegate: d)
+        sub.subscribe()
+        #expect(await waitUntil(3) { d.subscribedCount == 1 })
+
+        let hold = DispatchSemaphore(value: 0)
+        client.syncQueue.async { hold.wait() }
+        server.unsubscribe("ch", 2000, "server unsubscribe")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        sub.unsubscribe()
+        sub.subscribe()
+        hold.signal()
+
+        #expect(await waitUntil(3) { d.subscribedCount == 2 })
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(sub.state == .subscribed)
+    }
+
     /// unsubscribe() + subscribe() while the token getter is pending: the token the
     /// first getter call returns later is not used.
     @Test func tokenOfAbandonedSubscribeNotUsed() async throws {
