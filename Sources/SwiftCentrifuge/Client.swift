@@ -962,7 +962,10 @@ fileprivate extension CentrifugeClient {
             
             // Process server-side subscriptions.
             for (channel, subResult) in result.subs {
-                self.serverSubs[channel] = ServerSubscription(recoverable: subResult.recoverable, offset: subResult.offset, epoch: subResult.epoch)
+                // A reply without a position keeps the one known already, as for
+                // client-side subscriptions.
+                let known = subResult.offset == 0 && subResult.epoch.isEmpty ? self.serverSubs[channel] : nil
+                self.serverSubs[channel] = ServerSubscription(recoverable: subResult.recoverable, offset: known?.offset ?? subResult.offset, epoch: known?.epoch ?? subResult.epoch)
                 let event = CentrifugeServerSubscribedEvent(channel: channel, wasRecovering: subResult.wasRecovering, recovered: subResult.recovered, positioned: subResult.positioned, recoverable: subResult.recoverable, streamPosition: subResult.positioned || subResult.recoverable ? StreamPosition(offset: subResult.offset, epoch: subResult.epoch) : nil, data: subResult.data)
                 self.delegate?.onSubscribed(self, event)
                 subResult.publications.forEach{ pub in
