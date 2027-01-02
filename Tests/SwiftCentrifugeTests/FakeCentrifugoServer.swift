@@ -176,7 +176,7 @@ final class FakeCentrifugoServer: @unchecked Sendable {
 
     private func send(_ conn: NWConnection?, _ reply: PReply) { send(conn, [reply]) }
 
-    private func send(_ conn: NWConnection?, _ replies: [PReply]) {
+    private func send(_ conn: NWConnection?, _ replies: [PReply], followedBy raw: Data = Data(), text: Bool = false) {
         // No live connection: drop the send rather than trap. A test that needed
         // it then fails on its own wait with a description of what did not
         // arrive, instead of a force-unwrap taking down the whole test process
@@ -188,8 +188,8 @@ final class FakeCentrifugoServer: @unchecked Sendable {
             try? BinaryDelimited.serialize(message: reply, to: out)
         }
         out.close()
-        let data = out.property(forKey: .dataWrittenToMemoryStreamKey) as! Data
-        let meta = NWProtocolWebSocket.Metadata(opcode: .binary)
+        let data = (out.property(forKey: .dataWrittenToMemoryStreamKey) as! Data) + raw
+        let meta = NWProtocolWebSocket.Metadata(opcode: text ? .text : .binary)
         let ctx = NWConnection.ContentContext(identifier: "send", metadata: [meta])
         conn.send(content: data, contentContext: ctx, isComplete: true, completion: .contentProcessed { _ in })
     }
@@ -200,7 +200,11 @@ final class FakeCentrifugoServer: @unchecked Sendable {
     func sendReply(_ reply: PReply) { send(currentConn(), reply) }
 
     /// Send several raw replies to the active connection in one WebSocket frame.
-    func sendFrame(_ replies: [PReply]) { send(currentConn(), replies) }
+    /// `raw` is added to the frame as it is, e.g. to send what isn't the protocol.
+    func sendFrame(_ replies: [PReply], followedBy raw: Data = Data()) { send(currentConn(), replies, followedBy: raw) }
+
+    /// Send a text frame: the Protobuf protocol has binary ones only.
+    func sendText(_ text: Data) { send(currentConn(), [], followedBy: text, text: true) }
 
     /// Send a raw push (wrapped in a reply) to the active connection.
     func sendPush(_ push: PPush) { var r = PReply(); r.push = push; sendReply(r) }

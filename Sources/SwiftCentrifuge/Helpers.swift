@@ -58,7 +58,8 @@ func readVarint(from data: Data) throws -> (value: Int, length: Int) {
     throw ProtobufDecodeError.failedToReadVarintLengthPrefix
 }
 
-private enum ProtobufDecodeError: Error {
+enum ProtobufDecodeError: Error {
+    case unexpectedTextFrame
     case failedToReadVarintLengthPrefix
     case notEnoughDataForMessage
     case failedToParseMessage(Error)
@@ -79,6 +80,12 @@ internal enum CentrifugeSerializer {
     // introduced noBytesAvailable error which was not available before.
     static func deserializeCommands(data: Data) throws -> [Centrifugal_Centrifuge_Protocol_Reply] {
         var replies = [Centrifugal_Centrifuge_Protocol_Reply]()
+        try deserializeCommands(data: data, into: &replies)
+        return replies
+    }
+
+    /// When it throws, `replies` has those before the data that can't be decoded.
+    static func deserializeCommands(data: Data, into replies: inout [Centrifugal_Centrifuge_Protocol_Reply]) throws {
         var currentIndex = data.startIndex
 
         while currentIndex < data.endIndex {
@@ -105,7 +112,6 @@ internal enum CentrifugeSerializer {
             // Move to the next message.
             currentIndex += totalLength
         }
-        return replies
     }
 }
 

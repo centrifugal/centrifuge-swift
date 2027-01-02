@@ -15,6 +15,7 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
     var onDisconnect: ((CentrifugeDisconnectOptions, Error?) -> Void)?
 
     var onData: ((Data) -> Void)?
+    var onText: (() -> Void)?
 
     private var session: URLSession?
     private let log: CentrifugeLogger
@@ -66,6 +67,7 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
         onConnect = nil
         onDisconnect = nil
         onData = nil
+        onText = nil
 
         guard let task = task else { return }
         self.task = nil
@@ -105,7 +107,7 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
                 case .success(let message):
                     switch message {
                         case .string:
-                            self.log.warning("Received unexpected string packet")
+                            self.onText?()
                         case .data(let data):
                             self.onData?(data)
 
@@ -115,6 +117,11 @@ final class NativeWebSocket: NSObject, WebSocketInterface, URLSessionWebSocketDe
 
                 case .failure(let error):
                     self.log.trace("Read error: \(error)")
+                    // A text frame that isn't valid UTF-8, or another frame that breaks WebSocket.
+                    let nsError = error as NSError
+                    if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EPROTO) {
+                        self.onText?()
+                    }
                     return
             }
 
