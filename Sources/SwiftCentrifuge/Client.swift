@@ -974,6 +974,9 @@ fileprivate extension CentrifugeClient {
                     self.delegate?.onPublication(self, pubEvent)
                     if self.serverSubs[channel]?.recoverable == true && pub.offset > 0 {
                         self.serverSubs[channel]?.offset = pub.offset
+                        if !pub.epoch.isEmpty {
+                            self.serverSubs[channel]?.epoch = pub.epoch
+                        }
                     }
                 }
             }
@@ -1139,6 +1142,9 @@ fileprivate extension CentrifugeClient {
         self.delegate?.onPublication(self, event)
         if self.serverSubs[channel]?.recoverable == true && pub.offset > 0 {
             self.serverSubs[channel]?.offset = pub.offset
+            if !pub.epoch.isEmpty {
+                self.serverSubs[channel]?.epoch = pub.epoch
+            }
         }
     }
     
